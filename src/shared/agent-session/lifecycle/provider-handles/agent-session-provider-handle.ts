@@ -230,13 +230,20 @@ function appendLink(
       throw new Error('agent_session_provider_handle_invalid')
     }
   }
-  if (
-    link.origin === 'resumed' &&
-    agentSessionProviderHandlesEqual(link.handle, head.handle) &&
-    link.mintedAtFence === head.mintedAtFence
-  ) {
-    // Why: re-proving the same handle at the same fence is a retry, not a new identity.
-    return [...chain]
+  if (link.origin === 'resumed' && link.mintedAtFence === head.mintedAtFence) {
+    if (agentSessionProviderHandlesEqual(link.handle, head.handle)) {
+      return [...chain]
+    }
+    // The first ACP handshake supplies the cursor missing from the adopted seed.
+    if (
+      head.origin === 'adopted' &&
+      head.handle.transport === 'acp' &&
+      head.linkId === link.linkId &&
+      head.handle.resumeCursor === undefined &&
+      link.handle.resumeCursor !== undefined
+    ) {
+      return [...chain.slice(0, -1), { ...head, handle: link.handle }]
+    }
   }
   return appendNewLink(chain, link)
 }

@@ -210,3 +210,39 @@ describe('provider handle chain at its cap', () => {
     expect(isAgentSessionProviderHandleChain(chain)).toBe(true)
   })
 })
+
+it('rejects a reused adoption id outside the first same-fence ACP cursor proof', () => {
+  const seed: AgentSessionProviderHandleLink = {
+    ...created(1),
+    origin: 'adopted',
+    handle: { transport: 'acp', agent: 'antigravity', nativeId: 'native' }
+  }
+  const proof: AgentSessionProviderHandleLink = {
+    ...seed,
+    origin: 'resumed',
+    handle: { ...seed.handle, resumeCursor: 'cursor' }
+  }
+  const append = (link: AgentSessionProviderHandleLink) =>
+    appendAgentSessionProviderHandleLink([seed], link)
+  expect(() => append({ ...proof, handle: { ...proof.handle, nativeId: 'other' } })).toThrow(
+    'agent_session_provider_handle_forked'
+  )
+  expect(() => append({ ...proof, mintedAtFence: 0 })).toThrow(
+    'agent_session_provider_handle_stale_fence'
+  )
+  expect(() => append({ ...proof, mintedAtFence: 2 })).toThrow(
+    'agent_session_provider_handle_invalid'
+  )
+  expect(() =>
+    appendAgentSessionProviderHandleLink(append(proof), {
+      ...proof,
+      handle: { ...proof.handle, resumeCursor: 'conflict' }
+    })
+  ).toThrow('agent_session_provider_handle_invalid')
+  expect(() =>
+    appendAgentSessionProviderHandleLink(
+      [{ ...created(1), origin: 'adopted' }],
+      resumed(1, 'leaf', 'conversation-0', 'created-1')
+    )
+  ).toThrow('agent_session_provider_handle_invalid')
+})

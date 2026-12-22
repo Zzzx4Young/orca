@@ -2,6 +2,14 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { resolveAcpLaunchResume } from '../../../acp/session/start/acp-session-reopen-failure'
+import { recordStartedHandle } from '../../../native-chat/agent-session-wire/startup/structured-agent-session-start-provider-answer'
+import { structuredAgentSessionCreateIntentFingerprint } from '../../rpc/methods/structured-sessions/creation/structured-agent-session-create-intent'
+import { buildAcpHandshakeLink } from '../../../acp/options/acp-resume-cursor-sync'
+import { ANTIGRAVITY_LAUNCH_SPEC } from '../../../antigravity/antigravity-acp-launch-spec'
+import { reserveRequestFor } from '../../../native-chat/agent-session-wire/acquisition/structured-agent-session-attach'
+import { hostTestAttachParams } from '../../../native-chat/agent-session-wire/host/testing/structured-agent-session-host-test-data.test-fixture'
+import { structuredAgentSessionAdoptAttach } from '../ownership/structured-agent-session-create-adoption'
 import type { AgentSessionOwnerProbe } from '../../../../shared/agent-session/lifecycle/leases/agent-session-lease-adjudication'
 import type {
   AgentSessionExecutionLocation,
@@ -136,6 +144,103 @@ afterEach(async () => {
 })
 
 describe('acquisition path', () => {
+  it('records the first ACP resume cursor on an adopted conversation exactly once', async () => {
+    const store = await open()
+    const resumeFrom = { providerSessionId: 'agy-1' }
+    const params = hostTestAttachParams(null, {
+      agent: 'antigravity',
+      provider: 'antigravity',
+      providerHandle: undefined,
+      accountHome: { variable: 'AGY_HOME', path: directory },
+      adopt: structuredAgentSessionAdoptAttach({
+        definition: { agent: 'antigravity', handleTransport: 'acp' },
+        handleNamesTranscript: false,
+        transcriptPath: join(directory, 'history'),
+        workspaceCwd: directory,
+        ...resumeFrom
+      })
+    })
+    const { sessionId } = params.envelope
+    const request = reserveRequestFor({
+      sessionId,
+      params,
+      callerKey: 'client-1',
+      fingerprint: structuredAgentSessionCreateIntentFingerprint({
+        envelope: params.envelope,
+        worktree: directory,
+        agent: params.agent,
+        resumeFrom
+      }),
+      now: NOW,
+      authority: {
+        spawnToken: 'spawn-a',
+        claimKeyId: 'key-1',
+        handoffOperationId: null,
+        probe: INDETERMINATE
+      }
+    })
+    const { record } = await store.reserveOwner(request)
+    const fence = record.lease.runtimeFence
+    await store.commitProcessIdentity({ sessionId, fence, process: processIdentity(), now: NOW })
+    await store.proveOwner({ sessionId, fence, launchAccount: { kind: 'untracked' }, now: NOW })
+    const { link } = buildAcpHandshakeLink({
+      backend: ANTIGRAVITY_LAUNCH_SPEC.conversationBackend,
+      kept: false,
+      launch: {
+        spec: ANTIGRAVITY_LAUNCH_SPEC,
+        antigravityChatAuth: undefined,
+        resume: await resolveAcpLaunchResume({
+          agent: 'antigravity',
+          sessionId,
+          dialect: ANTIGRAVITY_LAUNCH_SPEC.dialect,
+          providerHandleChain: record.providerHandleChain,
+          savedSession: { hasProviderTurn: async () => false, hasRecordedItem: async () => false }
+        })
+      },
+      started: { kind: 'resume', sessionId: 'agy-1', response: {} },
+      options: { concreteModelId: () => undefined },
+      takeover: null,
+      fence,
+      now: NOW + 1
+    })
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: a resumed handle reads only the store, logger and clock.
+    const context = {
+      deps: {
+        store,
+        logger: {
+          warn: (_message: string, detail: { error: unknown }) => {
+            throw detail.error
+          }
+        }
+      },
+      now: () => NOW + 1
+    } as unknown as Parameters<typeof recordStartedHandle>[0]
+    const event = { sessionId, fence, link, acquisitionGeneration: 'first', reportedOptions: {} }
+    await recordStartedHandle(context, event)
+    await recordStartedHandle(context, event)
+    const saved = store.getRecord(sessionId)!
+    expect(saved.providerHandleChain).toEqual([
+      {
+        ...request.adoptedHandleLink,
+        handle: {
+          transport: 'acp',
+          agent: 'antigravity',
+          nativeId: 'agy-1',
+          resumeCursor: '{"v":1,"auth":"agy-login","mcp":[]}'
+        }
+      }
+    ])
+    expect(saved.lease.provenHandleLinkId).toBe('antigravity-1-agy-1')
+    await expect(
+      store.reserveOwner({
+        ...request,
+        sessionId: 'session-beta',
+        operation: { ...request.operation, operationId: operationId(NOW + 1) },
+        now: NOW + 1
+      })
+    ).rejects.toThrow('agent_session_conflict')
+  })
+
   it('replays a successful reservation using its saved session when the retry proposes another id', async () => {
     const store = await open()
     const request = reserveRequest()
